@@ -1,0 +1,6 @@
+{
+  "name": "رصد الإنشاءات — المراقبة والمتابعة والتقييم",
+  "description": "تطبيق ويب تقدمي لفريق المراقبة والمتابعة والتقييم في دائرة الإنشاءات لتوثيق الملاحظات الميدانية ومراجعتها وإصدار تقارير واتساب وملفات Word.",
+  "requestFramePermissions": ["geolocation", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
