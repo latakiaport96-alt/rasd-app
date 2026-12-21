@@ -152,6 +152,31 @@ export default function App() {
     }
   };
 
+  const handleEmailSignUp = async (
+    name: string,
+    email: string,
+    password: string
+  ): Promise<{ ok: boolean; error?: string; message?: string }> => {
+    if (!supabase) {
+      return { ok: false, error: 'الاتصال بـ Supabase غير مفعّل.' };
+    }
+    const { error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: {
+        data: { name, full_name: name },
+      },
+    });
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    return {
+      ok: true,
+      message:
+        'تم إنشاء الحساب بنجاح! افتح بريدك الإلكتروني واضغط على رابط التأكيد لتفعيل حسابك، ثم سجّل الدخول.',
+    };
+  };
+
   const handleDemoLogin = async (userId: string, password: string): Promise<boolean> => {
     const user = await dataService.signInDemo(userId, password);
     if (!user) return false;
@@ -340,6 +365,7 @@ export default function App() {
           isSupabaseMode={isLiveSupabase}
           users={users}
           onEmailLogin={handleEmailLogin}
+          onEmailSignUp={handleEmailSignUp}
           onDemoLogin={handleDemoLogin}
           onQuickSwitch={(id) => {
             void handleSwitchUser(id);
