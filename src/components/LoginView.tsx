@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { ArrowLeft, KeyRound, Loader2, Mail, ShieldCheck, UserRound } from 'lucide-react';
+import { ArrowLeft, KeyRound, Loader2, Mail, ShieldCheck, UserPlus, UserRound } from 'lucide-react';
 import type { User } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -7,6 +7,11 @@ interface LoginViewProps {
   isSupabaseMode: boolean;
   users: User[];
   onEmailLogin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  onEmailSignUp?: (
+    name: string,
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string; message?: string }>;
   onDemoLogin: (userId: string, password: string) => Promise<boolean>;
   onQuickSwitch: (userId: string) => void;
 }
@@ -15,25 +20,44 @@ export function LoginView({
   isSupabaseMode,
   users,
   onEmailLogin,
+  onEmailSignUp,
   onDemoLogin,
   onQuickSwitch,
 }: LoginViewProps) {
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [selectedUserId, setSelectedUserId] = useState<string>(users[0]?.id ?? '');
+  const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState(isSupabaseMode ? '' : '1234');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
+    setSuccessMsg('');
     setSubmitting(true);
 
     try {
       if (isSupabaseMode) {
-        const res = await onEmailLogin(email, password);
-        if (!res.ok) {
-          setError(res.error ?? 'تعذر تسجيل الدخول.');
+        if (authMode === 'signup' && onEmailSignUp) {
+          const res = await onEmailSignUp(fullName.trim(), email.trim(), password);
+          if (!res.ok) {
+            setError(res.error ?? 'تعذر إنشاء الحساب.');
+          } else {
+            setSuccessMsg(
+              res.message ??
+                'تم إنشاء الحساب بنجاح! يرجى فتح بريدك الإلكتروني والضغط على رابط التأكيد لتفعيل حسابك ثم تسجيل الدخول.'
+            );
+            setAuthMode('login');
+            setPassword('');
+          }
+        } else {
+          const res = await onEmailLogin(email.trim(), password);
+          if (!res.ok) {
+            setError(res.error ?? 'تعذر تسجيل الدخول.');
+          }
         }
       } else {
         const targetId = selectedUserId || users[0]?.id;
@@ -116,13 +140,81 @@ export function LoginView({
         <div className="lg:col-span-7 p-6 sm:p-9 flex flex-col justify-between">
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-5">
             <div>
-              <h3 className="text-lg font-bold text-slate-900">تسجيل الدخول</h3>
+              {isSupabaseMode && (
+                <div className="inline-flex rounded-xl bg-slate-100 p-1 mb-4 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('login');
+                      setError('');
+                      setSuccessMsg('');
+                    }}
+                    className={`flex-1 sm:flex-initial px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      authMode === 'login'
+                        ? 'bg-white text-[#0F2A4A] shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    تسجيل الدخول
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('signup');
+                      setError('');
+                      setSuccessMsg('');
+                    }}
+                    className={`flex-1 sm:flex-initial px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      authMode === 'signup'
+                        ? 'bg-white text-[#0F2A4A] shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    إنشاء حساب جديد
+                  </button>
+                </div>
+              )}
+
+              <h3 className="text-lg font-bold text-slate-900">
+                {isSupabaseMode && authMode === 'signup' ? 'إنشاء حساب عضو جديد' : 'تسجيل الدخول'}
+              </h3>
               <p className="text-sm text-slate-500 mt-1">
                 {isSupabaseMode
-                  ? 'أدخل بريدك الإلكتروني وكلمة المرور المسجلة في Supabase Auth.'
+                  ? authMode === 'signup'
+                    ? 'أدخل اسمك الكامل وبريدك الإلكتروني وكلمة المرور لإنشاء حسابك في النظام.'
+                    : 'أدخل بريدك الإلكتروني وكلمة المرور المسجلة في Supabase Auth.'
                   : 'اختر حسابك للمتابعة إلى لوحة الملاحظات الميدانية المشتركة.'}
               </p>
             </div>
+
+            {successMsg && (
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold leading-relaxed">
+                {successMsg}
+              </div>
+            )}
+
+            {isSupabaseMode && authMode === 'signup' && (
+              <div>
+                <label htmlFor="auth-name" className="block text-sm font-semibold text-slate-700 mb-1.5">
+                  الاسم الكامل
+                </label>
+                <div className="relative">
+                  <UserRound
+                    className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="auth-name"
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="مثال: م. أحمد حسن"
+                    className="w-full min-h-[46px] pr-10 pl-4 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F2A4A]/20 focus:border-[#0F2A4A]"
+                  />
+                </div>
+              </div>
+            )}
 
             {isSupabaseMode ? (
               <div>
@@ -142,7 +234,7 @@ export function LoginView({
                     autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@construction.gov"
+                    placeholder="name@example.com"
                     className="w-full min-h-[46px] pr-10 pl-4 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F2A4A]/20 focus:border-[#0F2A4A]"
                   />
                 </div>
@@ -207,10 +299,11 @@ export function LoginView({
                   id="auth-password"
                   type="password"
                   required
-                  autoComplete="current-password"
+                  minLength={isSupabaseMode ? 6 : undefined}
+                  autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={isSupabaseMode ? '••••••••' : 'أدخل 1234'}
+                  placeholder={isSupabaseMode ? '6 أحرف على الأقل' : 'أدخل 1234'}
                   className="w-full min-h-[46px] pr-10 pl-4 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F2A4A]/20 focus:border-[#0F2A4A]"
                 />
               </div>
@@ -229,7 +322,12 @@ export function LoginView({
               {submitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                  <span>جاري التحقق...</span>
+                  <span>جاري التنفيذ...</span>
+                </>
+              ) : isSupabaseMode && authMode === 'signup' ? (
+                <>
+                  <UserPlus className="w-4 h-4" aria-hidden="true" />
+                  <span>إنشاء الحساب</span>
                 </>
               ) : (
                 <>
