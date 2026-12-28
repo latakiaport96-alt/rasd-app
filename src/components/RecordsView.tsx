@@ -6,6 +6,7 @@ import {
   MapPin,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   X,
@@ -40,6 +41,7 @@ interface RecordsViewProps {
   onEdit: (obs: FieldObservation) => void;
   onDelete: (id: string) => void;
   onReview: (id: string, status: 'approved' | 'needs_edit', reviewNote: string) => void;
+  onRefresh?: () => Promise<void>;
 }
 
 export function RecordsView({
@@ -53,7 +55,9 @@ export function RecordsView({
   onEdit,
   onDelete,
   onReview,
+  onRefresh,
 }: RecordsViewProps) {
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [reviewTarget, setReviewTarget] = useState<{
     obs: FieldObservation;
     mode: 'approved' | 'needs_edit';
@@ -158,14 +162,33 @@ export function RecordsView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onAddNew}
-          className="hidden sm:inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F2A4A] hover:bg-[#173A64] text-sm font-semibold text-white transition-colors cursor-pointer min-h-[44px] whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>إضافة ملاحظة</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {onRefresh && (
+            <button
+              type="button"
+              disabled={isRefreshing}
+              onClick={() => {
+                setIsRefreshing(true);
+                void onRefresh().finally(() => setIsRefreshing(false));
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-700 transition-colors cursor-pointer min-h-[44px] whitespace-nowrap disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>تحديث</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onAddNew}
+            className="hidden sm:inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F2A4A] hover:bg-[#173A64] text-sm font-semibold text-white transition-colors cursor-pointer min-h-[44px] whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            <span>إضافة ملاحظة</span>
+          </button>
+        </div>
       </div>
 
       {/* Filters toolbar */}

@@ -3,10 +3,7 @@ import {
   Check,
   Database,
   Plus,
-  RotateCcw,
-  ShieldCheck,
   Trash2,
-  UserRound,
 } from 'lucide-react';
 import type { Department, User } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -20,8 +17,6 @@ interface SettingsViewProps {
   onUpdateDepartment: (id: string, name: string) => Promise<void>;
   onDeleteDepartment: (id: string) => Promise<{ ok: boolean; error?: string }>;
   onUpdateUser: (userId: string, name: string, title: string) => Promise<void>;
-  onSwitchUser: (userId: string) => void;
-  onResetSeed: () => void;
   onLogout: () => void;
 }
 
@@ -34,8 +29,6 @@ export function SettingsView({
   onUpdateDepartment,
   onDeleteDepartment,
   onUpdateUser,
-  onSwitchUser,
-  onResetSeed,
   onLogout,
 }: SettingsViewProps) {
   const [newDeptName, setNewDeptName] = useState('');
@@ -49,9 +42,7 @@ export function SettingsView({
   const [editingUserName, setEditingUserName] = useState('');
   const [editingUserTitle, setEditingUserTitle] = useState('');
 
-  const [confirmReset, setConfirmReset] = useState(false);
-
-  const canManageDepartments = !isSupabaseMode || currentUser.role === 'head';
+  const canManageDepartments = currentUser.role === 'head';
 
   const handleAddDepartment = async (e: FormEvent) => {
     e.preventDefault();
@@ -88,73 +79,26 @@ export function SettingsView({
       <div>
         <h1 className="text-2xl font-bold text-slate-900">الإعدادات وإدارة الفريق</h1>
         <p className="text-xs sm:text-sm text-slate-500 mt-1">
-          إدارة الأقسام الرئيسية وأسماء أعضاء الفريق وحالة الاتصال بقاعدة البيانات.
+          إدارة الأقسام الرئيسية وبيانات أعضاء الفريق وحسابك الشخصي.
         </p>
       </div>
 
-      {/* Active account & Demo quick switcher */}
-      <section className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-bold text-slate-900">
-              {isSupabaseMode ? 'الحساب النشط' : 'الحساب النشط وتجربة الصلاحيات'}
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {isSupabaseMode
-                ? `${currentUser.name} · ${currentUser.email} · ${currentUser.role === 'head' ? 'رئيس القسم' : 'عضو'}`
-                : 'يمكنك التبديل بين حساب «رئيس القسم» و«العضو / المهندس» لاختبار صلاحيات المراجعة والتعديل.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="px-3.5 min-h-[38px] rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
-          >
-            تسجيل الخروج
-          </button>
+      {/* Active account */}
+      <section className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">الحساب النشط</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {currentUser.name} · {currentUser.email} ·{' '}
+            {currentUser.role === 'head' ? 'رئيس القسم' : 'عضو / مهندس'}
+          </p>
         </div>
-
-        {!isSupabaseMode && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {users.map((u) => {
-              const active = u.id === currentUser.id;
-              const isHead = u.role === 'head';
-              return (
-                <button
-                  key={u.id}
-                  type="button"
-                  onClick={() => onSwitchUser(u.id)}
-                  className={`p-3.5 rounded-xl border text-right flex items-center gap-3 transition-colors cursor-pointer min-h-[60px] ${
-                    active
-                      ? 'border-[#0F2A4A] bg-[#F3F7FB]'
-                      : 'border-slate-200 bg-white hover:bg-slate-50'
-                  }`}
-                >
-                  <div
-                    className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-                      isHead ? 'bg-[#0F2A4A] text-white' : 'bg-slate-100 text-slate-700'
-                    }`}
-                  >
-                    {isHead ? (
-                      <ShieldCheck className="w-4 h-4" aria-hidden="true" />
-                    ) : (
-                      <UserRound className="w-4 h-4" aria-hidden="true" />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-bold text-slate-900 truncate">{u.name}</p>
-                    <p className="text-xs text-slate-500 truncate">
-                      {isHead ? 'رئيس القسم — مراجعة واعتماد وتقارير' : 'عضو — رصد وتعديل قبل المراجعة'}
-                    </p>
-                  </div>
-                  {active && (
-                    <span className="text-xs font-bold text-[#0F2A4A] shrink-0">نشط</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
+        <button
+          type="button"
+          onClick={onLogout}
+          className="px-4 min-h-[40px] rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+        >
+          تسجيل الخروج
+        </button>
       </section>
 
       {/* Departments Management */}
@@ -278,12 +222,11 @@ export function SettingsView({
 
       {/* Team Members Management */}
       <section className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-        <h2 className="text-base font-bold text-slate-900">أسماء أعضاء الفريق</h2>
+        <h2 className="text-base font-bold text-slate-900">أعضاء الفريق المسجلون</h2>
 
         <div className="divide-y divide-slate-100">
           {users.map((user) => {
-            const canEditUser =
-              !isSupabaseMode || currentUser.role === 'head' || currentUser.id === user.id;
+            const canEditUser = currentUser.role === 'head' || currentUser.id === user.id;
             return (
               <div key={user.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
                 {editingUserId === user.id ? (
@@ -370,46 +313,14 @@ export function SettingsView({
             </h2>
             <p className="text-xs text-slate-500 mt-1">
               {isSupabaseMode
-                ? 'تتم مزامنة الملاحظات والصور بين جميع أعضاء الفريق الأربعة مع تطبيق سياسات RLS.'
-                : 'للتفعيل المباشر: شغّل ملف supabase/schema.sql ثم أضف VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY في متغيرات البيئة.'}
+                ? 'تتم مزامنة الملاحظات والصور بين جميع أعضاء الفريق مع تطبيق سياسات RLS.'
+                : 'للمزامنة بين جميع الهواتف: أضف VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY في إعدادات البيئة.'}
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="shrink-0">
           <PWAInstallButton variant="compact" />
-
-          {!isSupabaseMode &&
-            (!confirmReset ? (
-              <button
-                type="button"
-                onClick={() => setConfirmReset(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
-              >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>استعادة البيانات التجريبية</span>
-              </button>
-            ) : (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onResetSeed();
-                    setConfirmReset(false);
-                  }}
-                  className="px-3 min-h-[40px] rounded-lg bg-red-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
-                >
-                  تأكيد الاستعادة
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(false)}
-                  className="px-3 min-h-[40px] rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
-                >
-                  إلغاء
-                </button>
-              </div>
-            ))}
         </div>
       </section>
     </div>

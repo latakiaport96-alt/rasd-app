@@ -4,15 +4,12 @@
  * طبقة البيانات الموحدة لتطبيق «رصد الإنشاءات» (مدعومة بـ Supabase).
  *
  * الوضع المباشر (Supabase):
- *   يعمل تلقائياً بمجرد ضبط VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY.
- *   يستخدم:
- *     - Supabase Auth لتسجيل الدخول وإدارة الجلسات
- *     - PostgreSQL (departments, profiles, field_observations, observation_images) مع RLS
- *     - Supabase Storage bucket باسم "observation-photos"
+ *   يعمل تلقائياً عند ضبط VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY.
+ *   يستخدم Supabase Auth + PostgreSQL (مع RLS) + Storage ("observation-photos").
  *
- * الوضع التجريبي المحلي (Fallback):
- *   إذا لم تُضبط متغيرات البيئة بعد، يعمل التطبيق تلقائياً على localStorage
- *   مع بيانات تجريبية جاهزة لتجربة الواجهات والتقارير فوراً.
+ * الوضع المحلي (عند عدم ضبط متغيرات Supabase بعد):
+ *   لا يتضمن أي حسابات وهمية أو بيانات دخول افتراضية.
+ *   لا يمكن الدخول إلا بعد إنشاء حساب فعلي وتسجيل الدخول بالبريد الإلكتروني وكلمة المرور.
  */
 
 import {
@@ -29,26 +26,60 @@ import type {
   ObservationStatus,
   User,
 } from '../types';
-import { getOffsetDateKey, toLocalDateKey } from '../utils/dateUtils';
+
+const LEGACY_KEYS = [
+  'rasd_departments_v1',
+  'rasd_users_v1',
+  'rasd_observations_v1',
+  'rasd_current_user_id_v1',
+] as const;
 
 const STORAGE_KEYS = {
-  DEPARTMENTS: 'rasd_departments_v1',
-  USERS: 'rasd_users_v1',
-  OBSERVATIONS: 'rasd_observations_v1',
-  CURRENT_USER_ID: 'rasd_current_user_id_v1',
+  DEPARTMENTS: 'rasd_departments_v2',
+  USERS: 'rasd_users_v2',
+  OBSERVATIONS: 'rasd_observations_v2',
+  CURRENT_USER_ID: 'rasd_current_user_id_v2',
 } as const;
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 
-export const SEED_PHOTOS = {
-  excavation: '/src/assets/images/seed_excavation_rebar_1797744157875.jpg',
-  solar: '/src/assets/images/seed_solar_panels_1797744158555.jpg',
-  landscape: '/src/assets/images/seed_landscape_walkway_1797744160012.jpg',
-  civil: '/src/assets/images/seed_civil_repair_1797744160788.jpg',
-} as const;
-
 export const isLiveSupabase = isSupabaseConfigured;
+
+// ---------------------------------------------------------------------------
+// Internal local account record (used only when Supabase env vars are unset)
+// ---------------------------------------------------------------------------
+interface LocalUserRecord extends User {
+  passwordSalt: string;
+  passwordHash: string;
+}
+
+async function hashLocalPassword(password: string, salt: string): Promise<string> {
+  const data = new TextEncoder().encode(`${salt}:${password}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function generateSalt(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function stripLocalSecrets(record: LocalUserRecord): User {
+  return {
+    id: record.id,
+    name: record.name,
+    title: record.title,
+    email: record.email,
+    role: record.role,
+    departmentId: record.departmentId,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Database row types (snake_case mapping for Supabase PostgreSQL)
@@ -121,7 +152,6 @@ function mapProfileRow(row: DbProfileRow): User {
     name: row.name,
     title: row.title,
     email: row.email,
-    password: '', // Never stored or exposed when using Supabase Auth
     role: row.role,
     departmentId: row.department_id ?? undefined,
   };
@@ -204,7 +234,16 @@ function translateSupabaseError(message?: string): string {
     return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
   }
   if (lower.includes('email not confirmed')) {
-    return 'يرجى تأكيد البريد الإلكتروني أولاً من إعدادات Supabase Auth.';
+    return 'يرجى تأكيد البريد الإلكتروني أولاً من الرابط المرسل إلى بريدك.';
+  }
+  if (lower.includes('user already registered') || lower.includes('already been registered')) {
+    return 'هذا البريد الإلكتروني مسجل مسبقاً. يرجى تسجيل الدخول بدلاً من ذلك.';
+  }
+  if (lower.includes('signup is disabled') || lower.includes('signups not allowed')) {
+    return 'إنشاء الحسابات الجديدة موقوف حالياً في إعدادات Supabase Auth.';
+  }
+  if (lower.includes('password should be at least')) {
+    return 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.';
   }
   if (lower.includes('row-level security') || lower.includes('permission denied')) {
     return 'لا تملك الصلاحية لتنفيذ هذا الإجراء (سياسة الأمان RLS).';
@@ -237,7 +276,6 @@ async function uploadObservationImages(
   for (let i = 0; i < images.length; i += 1) {
     const img = images[i];
     if (img.storagePath && !img.dataUrl.startsWith('data:')) {
-      // Already uploaded to Supabase Storage
       rows.push({
         observation_id: observationId,
         storage_path: img.storagePath,
@@ -288,9 +326,6 @@ async function uploadObservationImages(
   return rows;
 }
 
-// ---------------------------------------------------------------------------
-// Local Demo Mode (localStorage fallback when Supabase env vars are empty)
-// ---------------------------------------------------------------------------
 function createDefaultDepartments(): Department[] {
   const now = new Date().toISOString();
   return [
@@ -298,188 +333,6 @@ function createDefaultDepartments(): Department[] {
     { id: 'dept_public_services', name: 'الخدمات العامة والزراعة', code: 'AGR', createdAt: now },
     { id: 'dept_energy', name: 'الطاقة', code: 'ENG', createdAt: now },
     { id: 'dept_civil_maint', name: 'الصيانة المدنية', code: 'CIV', createdAt: now },
-  ];
-}
-
-function createDefaultUsers(): User[] {
-  return [
-    {
-      id: 'usr_head',
-      name: 'م. طارق المنصور',
-      title: 'رئيس قسم المراقبة والمتابعة والتقييم',
-      email: 'head@construction.gov',
-      password: '1234',
-      role: 'head',
-    },
-    {
-      id: 'usr_m1',
-      name: 'م. خالد العلي',
-      title: 'مهندس متابعة ميدانية',
-      email: 'khaled@construction.gov',
-      password: '1234',
-      role: 'member',
-      departmentId: 'dept_supervision',
-    },
-    {
-      id: 'usr_m2',
-      name: 'م. سارة الحسن',
-      title: 'مهندسة طاقة وصيانة',
-      email: 'sara@construction.gov',
-      password: '1234',
-      role: 'member',
-      departmentId: 'dept_energy',
-    },
-    {
-      id: 'usr_m3',
-      name: 'م. عمر الدرويش',
-      title: 'مهندس خدمات عامة وزراعة',
-      email: 'omar@construction.gov',
-      password: '1234',
-      role: 'member',
-      departmentId: 'dept_public_services',
-    },
-  ];
-}
-
-function createSeedObservations(): FieldObservation[] {
-  const todayKey = toLocalDateKey();
-  const yesterdayKey = getOffsetDateKey(-1);
-  const now = Date.now();
-  const makeIso = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
-
-  return [
-    {
-      id: 'obs_seed_001',
-      departmentId: 'dept_supervision',
-      projectName: 'مجمع المكاتب الإدارية — المرحلة الثانية',
-      contractorName: 'شركة البنيان الحديثة للمقاولات',
-      supervisorEngineer: 'م. رامي الخطيب',
-      noteText:
-        'تم التحقق من تسليح اللبشة الخرسانية للقطاع الشمالي وفق المخططات المعتمدة، مع وجود ملاحظة بسيطة حول ضرورة تثبيت بسكوت خرساني إضافي على الحافة الشرقية قبل موعد الصب المقرر صباح الغد.',
-      locationText: 'الموقع الرئيسي — المحور B4، القطاع الشمالي',
-      coordinates: {
-        latitude: 35.52418,
-        longitude: 35.78842,
-        accuracy: 6,
-        capturedAt: makeIso(180),
-      },
-      images: [
-        {
-          id: 'img_seed_1',
-          dataUrl: SEED_PHOTOS.excavation,
-          name: 'rebar-inspection-b4.jpg',
-          sizeBytes: 245760,
-        },
-      ],
-      observerId: 'usr_m1',
-      observerName: 'م. خالد العلي',
-      createdAt: makeIso(180),
-      updatedAt: makeIso(120),
-      observationDate: todayKey,
-      status: 'approved',
-      reviewedBy: 'usr_head',
-      reviewedByName: 'م. طارق المنصور',
-      reviewedAt: makeIso(95),
-      reviewNote: 'ملاحظة دقيقة وموثقة بالصور. تمت مخاطبة الشركة لإضافة البسكوت قبل الصب.',
-    },
-    {
-      id: 'obs_seed_002',
-      departmentId: 'dept_energy',
-      projectName: 'منظومة الطاقة الشمسية للمستودع المركزي',
-      contractorName: 'شركة شمس المستقبل للهندسة',
-      supervisorEngineer: 'م. لينا يوسف',
-      noteText:
-        'اكتمل تثبيت الهيكل المعدني المجلفن للدفعة الأولى من الألواح الشمسية (36 لوحاً). يُوصى بمراجعة شد البراغي في القاعدة الجنوبية وعزل مسارات الكابلات الداخلة إلى غرفة المحولات.',
-      locationText: 'الجهة الجنوبية بمحاذاة مبنى المحولات رقم 2',
-      coordinates: {
-        latitude: 35.51904,
-        longitude: 35.79311,
-        accuracy: 8,
-        capturedAt: makeIso(130),
-      },
-      images: [
-        {
-          id: 'img_seed_2',
-          dataUrl: SEED_PHOTOS.solar,
-          name: 'solar-array-mounting.jpg',
-          sizeBytes: 218300,
-        },
-      ],
-      observerId: 'usr_m2',
-      observerName: 'م. سارة الحسن',
-      createdAt: makeIso(130),
-      updatedAt: makeIso(130),
-      observationDate: todayKey,
-      status: 'approved',
-      reviewedBy: 'usr_head',
-      reviewedByName: 'م. طارق المنصور',
-      reviewedAt: makeIso(70),
-      reviewNote: 'معتمدة لإدراجها في التقرير اليومي والأسبوعي.',
-    },
-    {
-      id: 'obs_seed_003',
-      departmentId: 'dept_public_services',
-      projectName: 'تأهيل الممرات والمساحات الخضراء — الساحة الشرقية',
-      contractorName: 'مؤسسة الواحة للتنسيق الزراعي',
-      supervisorEngineer: 'م. وائل صابر',
-      noteText:
-        'تم تركيب خطوط الري بالتنقيط بجانب أحواض النخيل الجديدة على طول الممر المرصوف بالإنترلوك. لوحظ وجود هبوط طفيف في ثلاث بلاطات عند المنعطف الأول وتحتاج لإعادة تسوية وتدكيك.',
-      locationText: 'الممر الشرقي الرئيسي قرب البوابة رقم 3',
-      coordinates: {
-        latitude: 35.52692,
-        longitude: 35.78455,
-        accuracy: 5,
-        capturedAt: makeIso(55),
-      },
-      images: [
-        {
-          id: 'img_seed_3',
-          dataUrl: SEED_PHOTOS.landscape,
-          name: 'walkway-drip-irrigation.jpg',
-          sizeBytes: 263100,
-        },
-      ],
-      observerId: 'usr_m3',
-      observerName: 'م. عمر الدرويش',
-      createdAt: makeIso(55),
-      updatedAt: makeIso(55),
-      observationDate: todayKey,
-      status: 'pending_review',
-    },
-    {
-      id: 'obs_seed_004',
-      departmentId: 'dept_civil_maint',
-      projectName: 'صيانة واجهات مبنى الخدمات الإدارية',
-      contractorName: 'شركة الإتقان للصيانة المدنية',
-      supervisorEngineer: 'م. سامر ناصر',
-      noteText:
-        'بدأت أعمال معالجة الشقوق الشعرية في الواجهة الغربية باستخدام المونة الإيبوكسية، لكن يجب استكمال عزل محيط النافذة العلوية وإرفاق صورة أوضح بعد جفاف الطبقة الأولى.',
-      locationText: 'الواجهة الغربية — الطابق الأول، محور W2',
-      coordinates: {
-        latitude: 35.52155,
-        longitude: 35.78671,
-        accuracy: 7,
-        capturedAt: new Date(now - 26 * 3_600_000).toISOString(),
-      },
-      images: [
-        {
-          id: 'img_seed_4',
-          dataUrl: SEED_PHOTOS.civil,
-          name: 'facade-crack-sealant.jpg',
-          sizeBytes: 231400,
-        },
-      ],
-      observerId: 'usr_m1',
-      observerName: 'م. خالد العلي',
-      createdAt: new Date(now - 26 * 3_600_000).toISOString(),
-      updatedAt: new Date(now - 24 * 3_600_000).toISOString(),
-      observationDate: yesterdayKey,
-      status: 'needs_edit',
-      reviewedBy: 'usr_head',
-      reviewedByName: 'م. طارق المنصور',
-      reviewedAt: new Date(now - 24 * 3_600_000).toISOString(),
-      reviewNote: 'يرجى تحديد طول الشق المعالج بالسنتيمتر وإضافة صورة للمعالجة النهائية بعد الجفاف.',
-    },
   ];
 }
 
@@ -507,22 +360,66 @@ function writeJson<T>(key: string, value: T): void {
 }
 
 export function initializeDataStore(): void {
+  // Always remove legacy v1 mock/demo accounts & observations if present
+  for (const key of LEGACY_KEYS) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+
   if (isSupabaseConfigured) return;
+
   if (!localStorage.getItem(STORAGE_KEYS.DEPARTMENTS)) {
     writeJson(STORAGE_KEYS.DEPARTMENTS, createDefaultDepartments());
   }
   if (!localStorage.getItem(STORAGE_KEYS.USERS)) {
-    writeJson(STORAGE_KEYS.USERS, createDefaultUsers());
+    writeJson(STORAGE_KEYS.USERS, []);
   }
   if (!localStorage.getItem(STORAGE_KEYS.OBSERVATIONS)) {
-    writeJson(STORAGE_KEYS.OBSERVATIONS, createSeedObservations());
+    writeJson(STORAGE_KEYS.OBSERVATIONS, []);
   }
 }
 
 export const dataService = {
   // -------------------------------------------------------------------------
-  // Auth & Session
+  // Auth & Session (No bypasses, no pre-seeded fake users)
   // -------------------------------------------------------------------------
+  async fetchProfileById(
+    userId: string,
+    fallback: { name?: string; title?: string; email?: string } = {}
+  ): Promise<User> {
+    if (!supabase) {
+      throw new Error('لم يتم ضبط إعدادات Supabase بعد.');
+    }
+
+    const queryProfile = () =>
+      supabase!
+        .from('profiles')
+        .select('id, name, title, email, role, department_id')
+        .eq('id', userId)
+        .maybeSingle();
+
+    let { data: profile } = await queryProfile();
+    if (!profile) {
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      ({ data: profile } = await queryProfile());
+    }
+
+    if (profile) {
+      return mapProfileRow(profile as DbProfileRow);
+    }
+
+    return {
+      id: userId,
+      name: fallback.name?.trim() || fallback.email?.split('@')[0] || 'مستخدم',
+      title: fallback.title?.trim() || 'مهندس متابعة ميدانية',
+      email: fallback.email ?? '',
+      role: 'member',
+    };
+  },
+
   async getCurrentSessionUser(): Promise<User | null> {
     if (supabase) {
       const {
@@ -530,90 +427,185 @@ export const dataService = {
       } = await supabase.auth.getSession();
       if (!session?.user) return null;
 
-      const { data: profile, error } = await supabase
-        .from('profiles')
-        .select('id, name, title, email, role, department_id')
-        .eq('id', session.user.id)
-        .single();
-
-      if (error || !profile) {
-        return {
-          id: session.user.id,
-          name:
-            (session.user.user_metadata?.name as string | undefined) ??
-            session.user.email?.split('@')[0] ??
-            'مستخدم',
-          title: 'مهندس متابعة ميدانية',
-          email: session.user.email ?? '',
-          password: '',
-          role: 'member',
-        };
-      }
-
-      return mapProfileRow(profile as DbProfileRow);
+      return this.fetchProfileById(session.user.id, {
+        name: session.user.user_metadata?.name as string | undefined,
+        title: session.user.user_metadata?.title as string | undefined,
+        email: session.user.email,
+      });
     }
 
-    // Local demo mode
     initializeDataStore();
     const id = localStorage.getItem(STORAGE_KEYS.CURRENT_USER_ID);
     if (!id) return null;
-    const users = readJson<User[]>(STORAGE_KEYS.USERS, createDefaultUsers());
-    return users.find((u) => u.id === id) ?? null;
+    const users = readJson<LocalUserRecord[]>(STORAGE_KEYS.USERS, []);
+    const found = users.find((u) => u.id === id);
+    return found ? stripLocalSecrets(found) : null;
   },
 
   async signInWithEmail(email: string, password: string): Promise<User> {
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      throw new Error('يرجى إدخال بريد إلكتروني صحيح.');
+    }
+    if (!password) {
+      throw new Error('يرجى إدخال كلمة المرور.');
+    }
+
+    if (supabase) {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: trimmedEmail,
+        password,
+      });
+      if (error || !data.user) {
+        throw new Error(translateSupabaseError(error?.message));
+      }
+
+      return this.fetchProfileById(data.user.id, {
+        name: data.user.user_metadata?.name as string | undefined,
+        title: data.user.user_metadata?.title as string | undefined,
+        email: data.user.email ?? trimmedEmail,
+      });
+    }
+
+    // Local authenticated sign-in (only accounts explicitly registered by users)
+    initializeDataStore();
+    const records = readJson<LocalUserRecord[]>(STORAGE_KEYS.USERS, []);
+    const matched = records.find((u) => u.email.toLowerCase() === trimmedEmail);
+    if (!matched) {
+      throw new Error('لا يوجد حساب مسجل بهذا البريد الإلكتروني. يرجى إنشاء حساب أولاً.');
+    }
+    const candidateHash = await hashLocalPassword(password, matched.passwordSalt);
+    if (candidateHash !== matched.passwordHash) {
+      throw new Error('كلمة المرور غير صحيحة.');
+    }
+    localStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, matched.id);
+    return stripLocalSecrets(matched);
+  },
+
+  async signUpWithEmail(params: {
+    name: string;
+    title?: string;
+    email: string;
+    password: string;
+  }): Promise<{ user: User | null; needsEmailConfirmation: boolean }> {
+    const trimmedName = params.name.trim();
+    const trimmedTitle = params.title?.trim() || 'مهندس متابعة ميدانية';
+    const trimmedEmail = params.email.trim().toLowerCase();
+
+    if (trimmedName.length < 2) {
+      throw new Error('يرجى إدخال الاسم الكامل (حرفين على الأقل).');
+    }
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      throw new Error('يرجى إدخال بريد إلكتروني صحيح.');
+    }
+    if (params.password.length < 6) {
+      throw new Error('يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.');
+    }
+
+    if (supabase) {
+      const { data, error } = await supabase.auth.signUp({
+        email: trimmedEmail,
+        password: params.password,
+        options: {
+          emailRedirectTo: window.location.origin,
+          data: {
+            name: trimmedName,
+            title: trimmedTitle,
+          },
+        },
+      });
+
+      if (error || !data.user) {
+        throw new Error(translateSupabaseError(error?.message));
+      }
+
+      if (Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        throw new Error('هذا البريد الإلكتروني مسجل مسبقاً. يرجى تسجيل الدخول.');
+      }
+
+      if (!data.session) {
+        return { user: null, needsEmailConfirmation: true };
+      }
+
+      const mappedUser = await this.fetchProfileById(data.user.id, {
+        name: trimmedName,
+        title: trimmedTitle,
+        email: trimmedEmail,
+      });
+
+      return { user: mappedUser, needsEmailConfirmation: false };
+    }
+
+    // Local self-registration fallback (no pre-seeded accounts)
+    initializeDataStore();
+    const records = readJson<LocalUserRecord[]>(STORAGE_KEYS.USERS, []);
+    if (records.some((u) => u.email.toLowerCase() === trimmedEmail)) {
+      throw new Error('هذا البريد الإلكتروني مسجل مسبقاً. يرجى تسجيل الدخول.');
+    }
+
+    const salt = generateSalt();
+    const passwordHash = await hashLocalPassword(params.password, salt);
+
+    const created: LocalUserRecord = {
+      id: `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: trimmedName,
+      title: trimmedTitle,
+      email: trimmedEmail,
+      role: records.length === 0 ? 'head' : 'member',
+      passwordSalt: salt,
+      passwordHash,
+    };
+
+    writeJson(STORAGE_KEYS.USERS, [...records, created]);
+    localStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, created.id);
+    return { user: stripLocalSecrets(created), needsEmailConfirmation: false };
+  },
+
+  async resendConfirmationEmail(email: string): Promise<void> {
+    if (!supabase) {
+      throw new Error('إعادة إرسال التفعيل متاحة عند الربط بـ Supabase.');
+    }
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      throw new Error('يرجى إدخال بريد إلكتروني صحيح.');
+    }
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email: trimmedEmail,
+      options: { emailRedirectTo: window.location.origin },
+    });
+    if (error) {
+      throw new Error(translateSupabaseError(error.message));
+    }
+  },
+
+  async requestPasswordReset(email: string): Promise<void> {
+    if (!supabase) {
+      throw new Error('استعادة كلمة المرور عبر البريد متاحة عند الربط بـ Supabase.');
+    }
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      throw new Error('يرجى إدخال بريد إلكتروني صحيح.');
+    }
+    const { error } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
+      redirectTo: window.location.origin,
+    });
+    if (error) {
+      throw new Error(translateSupabaseError(error.message));
+    }
+  },
+
+  async updateOwnPassword(newPassword: string): Promise<void> {
     if (!supabase) {
       throw new Error('لم يتم ضبط إعدادات Supabase بعد.');
     }
-    const trimmedEmail = email.trim().toLowerCase();
-    if (!trimmedEmail || !password) {
-      throw new Error('يرجى إدخال البريد الإلكتروني وكلمة المرور.');
+    if (newPassword.length < 6) {
+      throw new Error('يجب أن تتكون كلمة المرور الجديدة من 6 أحرف على الأقل.');
     }
-
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: trimmedEmail,
-      password,
-    });
-    if (error || !data.user) {
-      throw new Error(translateSupabaseError(error?.message));
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    if (error) {
+      throw new Error(translateSupabaseError(error.message));
     }
-
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('id, name, title, email, role, department_id')
-      .eq('id', data.user.id)
-      .single();
-
-    if (profile) {
-      return mapProfileRow(profile as DbProfileRow);
-    }
-
-    return {
-      id: data.user.id,
-      name: data.user.email?.split('@')[0] ?? 'مستخدم',
-      title: 'مهندس متابعة ميدانية',
-      email: data.user.email ?? trimmedEmail,
-      password: '',
-      role: 'member',
-    };
-  },
-
-  async signInDemo(userId: string, password: string): Promise<User | null> {
-    if (supabase) return null;
-    const users = await this.getUsers();
-    const matched = users.find((u) => u.id === userId && u.password === password.trim());
-    if (!matched) return null;
-    localStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, matched.id);
-    return matched;
-  },
-
-  async switchDemoUser(userId: string): Promise<User | null> {
-    if (supabase) return null;
-    const users = await this.getUsers();
-    const matched = users.find((u) => u.id === userId);
-    if (!matched) return null;
-    localStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, matched.id);
-    return matched;
   },
 
   async logout(): Promise<void> {
@@ -642,7 +634,7 @@ export const dataService = {
     }
 
     initializeDataStore();
-    return readJson<User[]>(STORAGE_KEYS.USERS, createDefaultUsers());
+    return readJson<LocalUserRecord[]>(STORAGE_KEYS.USERS, []).map(stripLocalSecrets);
   },
 
   async updateUser(
@@ -662,8 +654,8 @@ export const dataService = {
       return this.getUsers();
     }
 
-    const users = await this.getUsers();
-    const next = users.map((u) => (u.id === userId ? { ...u, ...updates } : u));
+    const records = readJson<LocalUserRecord[]>(STORAGE_KEYS.USERS, []);
+    const next = records.map((u) => (u.id === userId ? { ...u, ...updates } : u));
     writeJson(STORAGE_KEYS.USERS, next);
 
     if (updates.name) {
@@ -675,7 +667,7 @@ export const dataService = {
       }));
       writeJson(STORAGE_KEYS.OBSERVATIONS, updatedObs);
     }
-    return next;
+    return next.map(stripLocalSecrets);
   },
 
   // -------------------------------------------------------------------------
@@ -928,8 +920,6 @@ export const dataService = {
         observation_date: input.observationDate,
       };
 
-      // When a member edits an observation (especially after needs_edit), reset to pending_review
-      // to satisfy RLS WITH CHECK policy (status = 'pending_review' and reviewed_by is null).
       if (isMemberResubmitting) {
         updatePayload.status = 'pending_review';
         updatePayload.reviewed_by = null;
@@ -948,7 +938,6 @@ export const dataService = {
         throw new Error(translateSupabaseError(updateError?.message));
       }
 
-      // Sync images: remove deleted ones from Storage + DB, upload new ones
       const keptPaths = new Set(
         input.images.map((i) => i.storagePath).filter((p): p is string => Boolean(p))
       );
@@ -1023,7 +1012,6 @@ export const dataService = {
 
   async deleteObservation(id: string, currentUser: User): Promise<void> {
     if (supabase) {
-      // Remove associated storage files first
       const { data: imgs } = await supabase
         .from('observation_images')
         .select('storage_path')
@@ -1133,13 +1121,5 @@ export const dataService = {
       contractors: Array.from(contractors),
       supervisors: Array.from(supervisors),
     };
-  },
-
-  // Local demo reset only
-  resetSeedData(): void {
-    if (supabase) return;
-    writeJson(STORAGE_KEYS.DEPARTMENTS, createDefaultDepartments());
-    writeJson(STORAGE_KEYS.USERS, createDefaultUsers());
-    writeJson(STORAGE_KEYS.OBSERVATIONS, createSeedObservations());
   },
 };

@@ -5,7 +5,6 @@ export interface User {
   name: string;
   title: string;
   email: string;
-  password: string; // Demo password for initial local prototype (replace with Supabase Auth)
   role: UserRole;
   departmentId?: string;
 }

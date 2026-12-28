@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   ArrowRight,
   Camera,
@@ -47,6 +47,12 @@ export function ObservationFormView({
   const [departmentId, setDepartmentId] = useState(
     initialObservation?.departmentId ?? currentUser.departmentId ?? departments[0]?.id ?? ''
   );
+
+  useEffect(() => {
+    if (!departmentId && departments.length > 0) {
+      setDepartmentId(currentUser.departmentId ?? departments[0].id);
+    }
+  }, [departmentId, departments, currentUser.departmentId]);
   const [observationDate, setObservationDate] = useState(
     initialObservation?.observationDate ?? toLocalDateKey()
   );
